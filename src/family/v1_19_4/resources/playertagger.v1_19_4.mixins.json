@@ -1,0 +1,16 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "com.aquip.playertagger.family.v1_19_4.mixin",
+  "plugin": "com.aquip.playertagger.client.compat.FamilyMixinPlugin",
+  "compatibilityLevel": "JAVA_17",
+  "client": [
+    "PlayerEntityRendererMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  },
+  "overwrites": {
+    "requireAnnotations": true
+  }
+}
