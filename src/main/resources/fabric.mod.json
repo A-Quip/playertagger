@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "id": "playertagger",
+  "version": "${version}",
+  "name": "playertagger",
+  "description": "",
+  "authors": [],
+  "contact": {},
+  "license": "All-Rights-Reserved",
+  "icon": "assets/playertagger/icon.png",
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "com.aquip.playertagger.client.PlayertaggerClient"
+    ],
+    "main": [
+      "com.aquip.playertagger.Playertagger"
+    ]
+  },
+  "mixins": [
+    {
+      "config": "${mixin_config}",
+      "environment": "client"
+    }
+  ],
+  "depends": {
+    "fabricloader": ">=${min_loader}",
+    "fabric-api": "*",
+    "minecraft": "${minecraft_range}"
+  }
+}

@@ -1,0 +1,161 @@
+plugins {
+    id 'fabric-loom' version '1.17-SNAPSHOT'
+    id 'maven-publish'
+}
+
+// ---------------------------------------------------------------------------
+// Multi-version targets (Minecraft 1.18.2 and later). One jar is built per
+// Minecraft version; pick one with
+//   ./gradlew build -Pmc_target=1.18.2
+// (defaults to default_mc_target from gradle.properties). Each target maps to a
+// "family" directory under src/family/ holding the version-specific code (the
+// renderer mixins, the Compat implementation, and the TaggerScreen) in its own
+// package com.aquip.playertagger.family.<id> — everything else is shared source
+// with no Minecraft references at all. build_all.ps1 / build_all.sh loop over
+// every target, collect the jars into dist/, and merge them into a single
+// multi-version jar that picks the matching family at runtime (FamilySelector).
+// ---------------------------------------------------------------------------
+def targets = [
+    '1.18.2' : [yarn: '1.18.2+build.4'  , fapi: '0.77.0+1.18.2'  , java: 17, family: 'v1_18'  , range: '>=1.18.2 <1.19'  ],
+    '1.19.2' : [yarn: '1.19.2+build.28' , fapi: '0.77.0+1.19.2'  , java: 17, family: 'v1_19'  , range: '>=1.19 <1.19.3'  ],
+    '1.19.4' : [yarn: '1.19.4+build.2'  , fapi: '0.87.2+1.19.4'  , java: 17, family: 'v1_19_4', range: '>=1.19.4 <1.20'  ],
+    '1.20.1' : [yarn: '1.20.1+build.10' , fapi: '0.92.9+1.20.1'  , java: 17, family: 'v1_20'  , range: '>=1.20 <1.20.2'  ],
+    '1.20.4' : [yarn: '1.20.4+build.3'  , fapi: '0.97.3+1.20.4'  , java: 17, family: 'v1_20_2', range: '>=1.20.3 <1.20.5'],
+    '1.20.6' : [yarn: '1.20.6+build.3'  , fapi: '0.100.8+1.20.6' , java: 21, family: 'v1_20_5', range: '>=1.20.5 <1.21'  ],
+    '1.21.1' : [yarn: '1.21.1+build.3'  , fapi: '0.116.13+1.21.1', java: 21, family: 'v1_20_5', range: '>=1.21 <1.21.2'  ],
+    '1.21.4' : [yarn: '1.21.4+build.8'  , fapi: '0.119.4+1.21.4' , java: 21, family: 'v1_21_2', range: '>=1.21.2 <1.21.5'],
+    '1.21.5' : [yarn: '1.21.5+build.1'  , fapi: '0.128.2+1.21.5' , java: 21, family: 'v1_21_2', range: '1.21.5'          ],
+    '1.21.8' : [yarn: '1.21.8+build.1'  , fapi: '0.136.1+1.21.8' , java: 21, family: 'v1_21_6', range: '>=1.21.6 <1.21.9'],
+    '1.21.11': [yarn: '1.21.11+build.6' , fapi: '0.141.4+1.21.11', java: 21, family: 'v1_21_9', range: '>=1.21.9'        ],
+]
+
+def mcTarget = project.hasProperty('mc_target') ? project.property('mc_target') : project.default_mc_target
+def t = targets[mcTarget]
+if (t == null) {
+    throw new GradleException("Unknown mc_target '${mcTarget}'. Known targets: ${targets.keySet().join(', ')}")
+}
+
+// Auto-incrementing build number so every compiled jar / in-game version is unique,
+// making it obvious when a freshly built copy is running. The counter lives in a
+// gitignored file (local to this machine) and only bumps when an actual build/run
+// task is requested, not on incidental Gradle invocations like `gradle tasks`.
+def buildNumberFile = file('build_number.txt')
+def buildNumber = buildNumberFile.exists() ? (buildNumberFile.text.trim() ?: '0').toInteger() : 0
+def bumpTriggers = ['build', 'jar', 'remapJar', 'assemble', 'classes', 'clientClasses',
+                    'runClient', 'runServer', 'runClientGametest']
+def shouldBump = gradle.startParameter.taskNames.any { requested ->
+    bumpTriggers.any { trigger -> requested == trigger || requested.endsWith(':' + trigger) }
+}
+if (shouldBump) {
+    buildNumber += 1
+    buildNumberFile.text = buildNumber.toString()
+}
+
+// The mod version shown in-game carries no Minecraft version — the mod is
+// cross-version. The jar file name keeps the .mc<target> suffix because the
+// build_all scripts use it to pick each target's jar out of build/libs.
+def displayVersion = "${project.mod_version}+build.${buildNumber}"
+version = "${displayVersion}.mc${mcTarget}"
+group = project.maven_group
+
+base {
+    archivesName = project.archives_base_name
+}
+
+loom {
+    splitEnvironmentSourceSets()
+
+    mods {
+        "playertagger" {
+            sourceSet sourceSets.main
+            sourceSet sourceSets.client
+        }
+    }
+}
+
+// The version-specific slice of the client code: one directory per API family.
+sourceSets {
+    client {
+        java.srcDir "src/family/${t.family}/java"
+        resources.srcDir "src/family/${t.family}/resources"
+    }
+}
+
+repositories {
+    // Add repositories to retrieve artifacts from in here.
+    // You should only use this when depending on other mods because
+    // Loom adds the essential maven repositories to download Minecraft and libraries from automatically.
+    // See https://docs.gradle.org/current/userguide/declaring_repositories.html
+    // for more information about repositories.
+}
+
+dependencies {
+    minecraft "com.mojang:minecraft:${mcTarget}"
+    mappings "net.fabricmc:yarn:${t.yarn}:v2"
+    modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
+
+    modImplementation "net.fabricmc.fabric-api:fabric-api:${t.fapi}"
+}
+
+processResources {
+    inputs.property "version", displayVersion
+    inputs.property "minecraft_range", t.range
+    inputs.property "min_loader", project.min_loader_version
+    inputs.property "mixin_config", "playertagger.${t.family}.mixins.json"
+    filteringCharset "UTF-8"
+
+    filesMatching("fabric.mod.json") {
+        expand "version": displayVersion,
+                "minecraft_range": t.range,
+                "min_loader": project.min_loader_version,
+                "mixin_config": "playertagger.${t.family}.mixins.json"
+    }
+}
+
+def targetJavaVersion = t.java
+tasks.withType(JavaCompile).configureEach {
+    // ensure that the encoding is set to UTF-8, no matter what the system default is
+    // this fixes some edge cases with special characters not displaying correctly
+    // see http://yodaconditions.net/blog/fix-for-java-file-encoding-problems-with-gradle.html
+    // If Javadoc is generated, this must be specified in that task too.
+    it.options.encoding = "UTF-8"
+    // Always emit Java 17 classes regardless of the target's runtime Java, so the jars
+    // of every target can be merged into the single multi-version jar and still load on
+    // 1.18.2's Java 17. (t.java above only picks the toolchain for running the game.)
+    it.options.release.set(17)
+}
+
+java {
+    def javaVersion = JavaVersion.toVersion(targetJavaVersion)
+    if (JavaVersion.current() < javaVersion) {
+        toolchain.languageVersion = JavaLanguageVersion.of(targetJavaVersion)
+    }
+    // Loom will automatically attach sourcesJar to a RemapSourcesJar task and to the "build" task
+    // if it is present.
+    // If you remove this line, sources will not be generated.
+    withSourcesJar()
+}
+
+jar {
+    from("LICENSE") {
+        rename { "${it}_${project.archives_base_name}" }
+    }
+}
+
+// configure the maven publication
+publishing {
+    publications {
+        create("mavenJava", MavenPublication) {
+            artifactId = project.archives_base_name
+            from components.java
+        }
+    }
+
+    // See https://docs.gradle.org/current/userguide/publishing_maven.html for information on how to set up publishing.
+    repositories {
+        // Add repositories to publish to here.
+        // Notice: This block does NOT have the same function as the block in the top level.
+        // The repositories here will be used for publishing your artifact, not for
+        // retrieving dependencies.
+    }
+}
