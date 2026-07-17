@@ -207,16 +207,17 @@ public final class SheetFetcher {
      * @param out        gviz output format ({@code csv} or {@code json}).
      * @param headerless when {@code true}, appends {@code headers=0} so gviz returns every
      *                   row as data (used for the CSV that feeds the IGN map). When
-     *                   {@code false}, gviz auto-detects the header so its column labels
-     *                   are populated (used for the JSON header lookup).
+     *                   {@code false}, appends {@code headers=1} so exactly the top row
+     *                   becomes the column labels (used for the JSON header lookup).
+     *                   Never left to gviz's auto-detection: on an all-text sheet it can't
+     *                   tell header from data and folds EVERY row into the label, turning
+     *                   the header into the whole column's text.
      */
     private static String buildUrl(String id, TaggerConfig config, String out, boolean headerless) {
         StringBuilder url = new StringBuilder("https://docs.google.com/spreadsheets/d/")
                 .append(id)
-                .append("/gviz/tq?tqx=out:").append(out);
-        if (headerless) {
-            url.append("&headers=0");
-        }
+                .append("/gviz/tq?tqx=out:").append(out)
+                .append("&headers=").append(headerless ? "0" : "1");
 
         String gid = extract(GID, config.sheetUrl, 1);
         String range = config.range == null ? "" : config.range.trim();
