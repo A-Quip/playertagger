@@ -1,2 +1,2 @@
 # playertagger
-vibecoded app for tagging IGNs. Intended for fairplay.
+vibecoded app for tagging IGNs. Fair Play.
