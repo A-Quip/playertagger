@@ -107,14 +107,29 @@ public final class TagManager {
                 if (header != null && !header.isEmpty()) {
                     // Header in light blue (aqua), value in red; reset between so the
                     // separator and value don't inherit the header's colour.
-                    return "§b" + header + "§r: §c" + value;
+                    return "§b" + withDefaultColor(header, "§b") + "§r: §c" + withDefaultColor(value, "§c");
                 }
             }
         }
         // No header shown: still give the value its red default. Any colour embedded in the
         // cell (from the sheet's font colour) follows and overrides it, so coloured cells
         // keep their own colour while uncoloured ones aren't left plain white.
-        return "§c" + value;
+        return "§c" + withDefaultColor(value, "§c");
+    }
+
+    /**
+     * Replaces reset codes ({@code §r}) embedded in sheet text with the tag's default
+     * colour for that context. A reset marks "back to the sheet's default colour" —
+     * spliced in by the fetcher for the default-coloured runs of a multi-coloured cell,
+     * or typed as {@code &r} in the sheet — and on a tag that default is the surrounding
+     * default colour, not vanilla's white. A colour code clears active styles exactly
+     * like {@code §r} does, so the substitution changes nothing else.
+     */
+    private static String withDefaultColor(String text, String defaultCode) {
+        if (text.indexOf('§') < 0) {
+            return text;
+        }
+        return text.replace("§r", defaultCode).replace("§R", defaultCode);
     }
 
     /**

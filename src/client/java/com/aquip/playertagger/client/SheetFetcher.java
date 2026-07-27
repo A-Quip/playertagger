@@ -155,15 +155,17 @@ public final class SheetFetcher {
         }
 
         // When an API key is configured, read each cell's font colour from the Sheets API
-        // (gviz exposes only text). Colours are a row/column-aligned grid of legacy § codes
-        // that we prepend to each cell's text so the existing string pipeline renders them.
+        // (gviz exposes only text). Colours come back as a row/column-aligned grid of
+        // per-cell colour info — one code for uniformly coloured cells, plus one code per
+        // text-format run for cells mixing several colours — woven into each cell's text
+        // as legacy § codes so the existing string pipeline renders them.
         boolean hasKey = config.apiKey != null && !config.apiKey.trim().isEmpty();
-        String[][] colors = hasKey ? fetchColors(id, config) : new String[0][];
+        CellColor[][] colors = hasKey ? fetchColors(id, config) : new CellColor[0][];
 
         // Fold the header row's font colours into the header labels.
         if (colors.length > 0) {
             for (int c = 0; c < header.size(); c++) {
-                header.set(c, colorAt(colors, 0, c) + header.get(c));
+                header.set(c, applyColors(cellColorAt(colors, 0, c), header.get(c), 0));
             }
         }
 
@@ -180,7 +182,14 @@ public final class SheetFetcher {
             }
             List<String> cells = new ArrayList<String>(raw.size());
             for (int c = 0; c < raw.size(); c++) {
-                cells.add(colorAt(colors, r, c) + colorize(raw.get(c).trim()));
+                String cell = raw.get(c);
+                // Run indices from the Sheets API refer to the untrimmed cell text, so
+                // count what trim() strips off the front to keep them aligned.
+                int lead = 0;
+                while (lead < cell.length() && cell.charAt(lead) <= ' ') {
+                    lead++;
+                }
+                cells.add(applyColors(cellColorAt(colors, r, c), colorize(cell.trim()), lead));
             }
             columnCount = Math.max(columnCount, cells.size());
             rows.put(ign.toLowerCase(Locale.ROOT), cells);
@@ -284,11 +293,31 @@ public final class SheetFetcher {
     };
 
     /**
-     * Reads each cell's font colour for the configured range via the Sheets API and returns
-     * a row/column-aligned grid (range-relative, matching the gviz CSV) of legacy § colour
-     * codes, or an empty grid on any failure so the load still succeeds without colours.
+     * A cell's font colours: {@code code} is the uniform cell-level colour code ("" when
+     * default/black). Cells mixing several colours also carry one entry per text-format
+     * run — the character index the run starts at, and the run's colour code ("" meaning
+     * the sheet's default colour).
      */
-    private static String[][] fetchColors(String id, TaggerConfig config) {
+    private static final class CellColor {
+        static final CellColor NONE = new CellColor("", null, null);
+
+        final String code;
+        final int[] runStarts;
+        final String[] runCodes;
+
+        CellColor(String code, int[] runStarts, String[] runCodes) {
+            this.code = code;
+            this.runStarts = runStarts;
+            this.runCodes = runCodes;
+        }
+    }
+
+    /**
+     * Reads each cell's font colours for the configured range via the Sheets API and returns
+     * a row/column-aligned grid (range-relative, matching the gviz CSV) of per-cell colour
+     * info, or an empty grid on any failure so the load still succeeds without colours.
+     */
+    private static CellColor[][] fetchColors(String id, TaggerConfig config) {
         try {
             String range = config.range == null ? "" : config.range.trim();
             String sheetName;
@@ -301,7 +330,7 @@ public final class SheetFetcher {
                 sheetName = resolveSheetName(id, config);
                 cellRange = range;
                 if (sheetName == null) {
-                    return new String[0][];
+                    return new CellColor[0][];
                 }
             }
             // The Sheets API addresses cells by sheet name, not gid, so the range is rebuilt
@@ -309,42 +338,101 @@ public final class SheetFetcher {
             String a1 = cellRange.isEmpty() ? sheetName : sheetName + "!" + cellRange;
             String url = "https://sheets.googleapis.com/v4/spreadsheets/" + enc(id)
                     + "?ranges=" + enc(a1)
-                    + "&fields=" + enc("sheets.data.rowData.values.effectiveFormat.textFormat.foregroundColor")
+                    + "&fields=" + enc("sheets.data.rowData.values(effectiveFormat.textFormat.foregroundColor,"
+                            + "textFormatRuns(startIndex,format.foregroundColor))")
                     + "&key=" + enc(config.apiKey.trim());
             String body = httpGet(url);
             if (body == null) {
-                return new String[0][];
+                return new CellColor[0][];
             }
             JsonObject root = PARSER.parse(body).getAsJsonObject();
             JsonArray sheets = root.getAsJsonArray("sheets");
             if (sheets == null || sheets.size() == 0) {
-                return new String[0][];
+                return new CellColor[0][];
             }
             JsonArray data = sheets.get(0).getAsJsonObject().getAsJsonArray("data");
             if (data == null || data.size() == 0) {
-                return new String[0][];
+                return new CellColor[0][];
             }
             JsonArray rowData = data.get(0).getAsJsonObject().getAsJsonArray("rowData");
             if (rowData == null) {
-                return new String[0][];
+                return new CellColor[0][];
             }
-            String[][] colors = new String[rowData.size()][];
+            CellColor[][] colors = new CellColor[rowData.size()][];
             for (int r = 0; r < rowData.size(); r++) {
                 JsonArray values = rowData.get(r).getAsJsonObject().getAsJsonArray("values");
                 if (values == null) {
-                    colors[r] = new String[0];
+                    colors[r] = new CellColor[0];
                     continue;
                 }
-                String[] rowColors = new String[values.size()];
+                CellColor[] rowColors = new CellColor[values.size()];
                 for (int c = 0; c < values.size(); c++) {
-                    rowColors[c] = colorCodeFor(values.get(c).getAsJsonObject());
+                    rowColors[c] = cellColorFor(values.get(c).getAsJsonObject());
                 }
                 colors[r] = rowColors;
             }
             return colors;
         } catch (Exception e) {
-            return new String[0][];
+            return new CellColor[0][];
         }
+    }
+
+    /** Reads a cell's colour info: its uniform font colour plus any per-run colours. */
+    private static CellColor cellColorFor(JsonObject value) {
+        try {
+            String code = colorCodeFor(value);
+            JsonArray runs = value.getAsJsonArray("textFormatRuns");
+            if (runs == null || runs.size() == 0) {
+                return code.isEmpty() ? CellColor.NONE : new CellColor(code, null, null);
+            }
+            int[] starts = new int[runs.size()];
+            String[] codes = new String[runs.size()];
+            for (int i = 0; i < runs.size(); i++) {
+                JsonObject run = runs.get(i).getAsJsonObject();
+                starts[i] = run.has("startIndex") ? run.get("startIndex").getAsInt() : 0;
+                JsonObject format = run.getAsJsonObject("format");
+                JsonObject fg = format == null ? null : format.getAsJsonObject("foregroundColor");
+                // A run without its own colour shows the cell-level colour in the sheet.
+                codes[i] = fg == null ? code : codeForForeground(fg);
+            }
+            return new CellColor(code, starts, codes);
+        } catch (Exception e) {
+            return CellColor.NONE;
+        }
+    }
+
+    /**
+     * Weaves a cell's colours into its (trimmed, colourised) text. Uniformly coloured
+     * cells get their single colour code prepended. Cells with per-run formatting get a
+     * code spliced in where each run starts; runs in the sheet's default colour splice a
+     * reset ({@code §r}) instead, which {@link com.aquip.playertagger.client.TagManager}
+     * turns back into the tag's own default colour at display time. {@code trimOffset}
+     * is the number of characters trimmed off the front of the raw cell text — run
+     * indices refer to the untrimmed text, so they are shifted by it and clamped so a
+     * mismatched length can never throw.
+     */
+    private static String applyColors(CellColor color, String text, int trimOffset) {
+        if (color.runStarts == null) {
+            return color.code + text;
+        }
+        StringBuilder out = new StringBuilder(text.length() + color.runStarts.length * 2);
+        int pos = 0;
+        for (int i = 0; i < color.runStarts.length; i++) {
+            int at = Math.min(Math.max(color.runStarts[i] - trimOffset, 0), text.length());
+            if (at > pos) {
+                out.append(text, pos, at);
+                pos = at;
+            }
+            String code = color.runCodes[i];
+            if (!code.isEmpty()) {
+                out.append(code);
+            } else if (out.length() > 0) {
+                // Back to the sheet default mid-text; a leading default run needs nothing.
+                out.append("§r");
+            }
+        }
+        out.append(text, pos, text.length());
+        return out.toString();
     }
 
     /** Resolves the title of the sheet referenced by the URL's gid (or the first sheet). */
@@ -399,13 +487,18 @@ public final class SheetFetcher {
             if (fg == null) {
                 return "";
             }
-            double r = fg.has("red") ? fg.get("red").getAsDouble() : 0.0;
-            double g = fg.has("green") ? fg.get("green").getAsDouble() : 0.0;
-            double b = fg.has("blue") ? fg.get("blue").getAsDouble() : 0.0;
-            return nearestColorCode(r, g, b);
+            return codeForForeground(fg);
         } catch (Exception e) {
             return "";
         }
+    }
+
+    /** Maps a foregroundColor JSON object (RGB components 0..1, absent = 0) to the nearest § code. */
+    private static String codeForForeground(JsonObject fg) {
+        double r = fg.has("red") ? fg.get("red").getAsDouble() : 0.0;
+        double g = fg.has("green") ? fg.get("green").getAsDouble() : 0.0;
+        double b = fg.has("blue") ? fg.get("blue").getAsDouble() : 0.0;
+        return nearestColorCode(r, g, b);
     }
 
     /**
@@ -430,13 +523,13 @@ public final class SheetFetcher {
         return best == 0 ? "" : "§" + PALETTE_CODE[best];
     }
 
-    /** Safe lookup into a possibly-jagged colour grid; returns "" when out of bounds or null. */
-    private static String colorAt(String[][] colors, int r, int c) {
-        if (r >= 0 && r < colors.length && colors[r] != null && c >= 0 && c < colors[r].length) {
-            String code = colors[r][c];
-            return code == null ? "" : code;
+    /** Safe lookup into a possibly-jagged colour grid; returns {@link CellColor#NONE} when out of bounds or null. */
+    private static CellColor cellColorAt(CellColor[][] colors, int r, int c) {
+        if (r >= 0 && r < colors.length && colors[r] != null && c >= 0 && c < colors[r].length
+                && colors[r][c] != null) {
+            return colors[r][c];
         }
-        return "";
+        return CellColor.NONE;
     }
 
     /** Plain HTTP GET returning the body on 200, or {@code null} on any non-200 / failure. */
