@@ -136,12 +136,6 @@ java {
     withSourcesJar()
 }
 
-jar {
-    from("LICENSE") {
-        rename { "${it}_${project.archives_base_name}" }
-    }
-}
-
 // configure the maven publication
 publishing {
     publications {
